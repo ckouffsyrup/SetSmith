@@ -1,4 +1,4 @@
-SetSmith v1.0
+SetSmith v1.0.5
 =============
 A focused desktop tool for building Curio set folders.
 
@@ -21,7 +21,8 @@ WORKFLOW
 4. Select an image and edit its name, ID, rarity, description, and enabled state.
 5. Ctrl-click cards to select several and use bulk actions.
 6. Save a .setsmith project if you want to continue later.
-7. Click Export Set and choose a destination.
+7. Use Open Project or Ctrl+O to reopen that .setsmith file.
+8. Click Export Set and choose a destination.
 
 EXPORTED FORMAT
 ---------------
@@ -33,3 +34,9 @@ Set Name/
     all Curio images
 
 SetSmith automatically keeps set.json "id" and curios.json "set_id" identical.
+
+
+v1.0.4: The Curio gallery now displays four compact cards per row while retaining the dedicated vertical scrolling canvas.
+
+
+v1.0.5: Added a dedicated Open Project button, File menu command, and Ctrl+O shortcut for reopening saved .setsmith projects. Import Existing Set remains for exported Curio set folders.

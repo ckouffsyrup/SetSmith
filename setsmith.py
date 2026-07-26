@@ -8,7 +8,7 @@ import sys
 import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from tkinter import filedialog, messagebox, Menu
+from tkinter import filedialog, messagebox, Menu, Canvas, Scrollbar
 
 import customtkinter as ctk
 from PIL import Image
@@ -22,7 +22,7 @@ except ImportError:
     TkinterDnD = None
 
 APP_NAME = "SetSmith"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.5"
 SUPPORTED_IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
 RARITIES = ["Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic"]
 
@@ -101,23 +101,15 @@ class SetSmithApp:
         self.settings_path = get_settings_path()
         self.window_settings = self.load_window_settings()
 
-        window_w = min(1540, max(1080, int(screen_w * 0.92)))
-        window_h = min(940, max(660, int(screen_h * 0.88)))
+        # SetSmith uses one stable layout size. The Curio gallery has its own
+        # dedicated canvas and scrollbar, so content never depends on resizing
+        # the entire application window.
+        window_w = min(1440, max(1180, screen_w - 80))
+        window_h = min(860, max(700, screen_h - 100))
         pos_x = max(0, (screen_w - window_w) // 2)
         pos_y = max(0, (screen_h - window_h) // 2)
-
-        saved = self.window_settings
-        if saved:
-            window_w = max(1040, min(int(saved.get("width", window_w)), screen_w))
-            window_h = max(640, min(int(saved.get("height", window_h)), screen_h))
-            pos_x = int(saved.get("x", pos_x))
-            pos_y = int(saved.get("y", pos_y))
-            # Keep the title bar reachable if monitor layout or resolution changed.
-            pos_x = max(-window_w + 120, min(pos_x, screen_w - 120))
-            pos_y = max(0, min(pos_y, screen_h - 80))
-
         self.root.geometry(f"{window_w}x{window_h}+{pos_x}+{pos_y}")
-        self.root.minsize(1040, 640)
+        self.root.resizable(False, False)
         self.root.configure(bg=BG)
 
         ctk.set_appearance_mode("dark")
@@ -145,6 +137,8 @@ class SetSmithApp:
         self.card_menu.add_separator()
         self.card_menu.add_command(label="Open image", command=self.context_open_image)
         self.card_menu.add_command(label="Show in Explorer", command=self.context_show_folder)
+
+        self.build_menu_bar()
 
         self.set_name = ctk.StringVar(value="New Set")
         self.set_id = ctk.StringVar(value="new_set")
@@ -219,6 +213,22 @@ class SetSmithApp:
         except (OSError, ValueError, RuntimeError):
             pass
 
+    def build_menu_bar(self):
+        menu_bar = Menu(self.root)
+        file_menu = Menu(menu_bar, tearoff=0)
+        file_menu.add_command(label="New Project", accelerator="Ctrl+N", command=self.new_project)
+        file_menu.add_command(label="Open Project...", accelerator="Ctrl+O", command=self.open_project)
+        file_menu.add_command(label="Import Existing Set...", command=self.import_existing_set)
+        file_menu.add_separator()
+        file_menu.add_command(label="Save Project", accelerator="Ctrl+S", command=self.save_project)
+        file_menu.add_command(label="Save Project As...", command=lambda: self.save_project(save_as=True))
+        file_menu.add_separator()
+        file_menu.add_command(label="Export Set", accelerator="Ctrl+E", command=self.export_set)
+        file_menu.add_separator()
+        file_menu.add_command(label="Exit", command=self.on_close)
+        menu_bar.add_cascade(label="File", menu=file_menu)
+        self.root.configure(menu=menu_bar)
+
     def build_ui(self):
         self.root.grid_columnconfigure(1, weight=1)
         self.root.grid_rowconfigure(1, weight=1)
@@ -242,6 +252,7 @@ class SetSmithApp:
 
         actions = ctk.CTkFrame(top, fg_color="transparent")
         actions.grid(row=0, column=2, padx=24, pady=14, sticky="e")
+        self.button(actions, "Open project", self.open_project, secondary=True, width=125).pack(side="left", padx=(0, 10))
         self.button(actions, "Save project", self.save_project, secondary=True, width=125).pack(side="left", padx=(0, 10))
         self.export_button = self.button(actions, "Export set", self.export_set, width=148)
         self.export_button.pack(side="left")
@@ -292,7 +303,6 @@ class SetSmithApp:
         work.grid(row=1, column=1, sticky="nsew")
         work.grid_columnconfigure(0, weight=1)
         work.grid_rowconfigure(2, weight=1)
-        work.bind("<Configure>", self.on_workspace_resize)
 
         header = ctk.CTkFrame(work, fg_color="transparent")
         header.grid(row=0, column=0, padx=22, pady=(18, 12), sticky="ew")
@@ -330,9 +340,28 @@ class SetSmithApp:
         self.button(self.bulk_bar, "Enable", lambda: self.set_bulk_enabled(True), secondary=True, width=72, height=30).pack(side="right", padx=(6, 0), pady=6)
         self.button(self.bulk_bar, "Remove", self.remove_selected, danger=True, width=75, height=30).pack(side="right", padx=(6, 0), pady=6)
 
-        self.cards_scroll = ctk.CTkScrollableFrame(work, fg_color="transparent", corner_radius=0)
-        self.cards_scroll.grid(row=2, column=0, padx=(14, 10), pady=(10, 8), sticky="nsew")
-        for col in range(4):
+        # A real Tk canvas is used here instead of CTkScrollableFrame. This keeps
+        # the gallery scrolling completely independent from the app window and
+        # avoids CustomTkinter's unreliable nested mouse-wheel behavior.
+        gallery_shell = ctk.CTkFrame(work, fg_color=CARD, corner_radius=14, border_color=BORDER, border_width=1)
+        gallery_shell.grid(row=2, column=0, padx=(14, 10), pady=(10, 8), sticky="nsew")
+        gallery_shell.grid_rowconfigure(0, weight=1)
+        gallery_shell.grid_columnconfigure(0, weight=1)
+
+        self.gallery_canvas = Canvas(gallery_shell, bg=CARD, highlightthickness=0, bd=0)
+        self.gallery_canvas.grid(row=0, column=0, sticky="nsew", padx=(2, 0), pady=2)
+        self.gallery_scrollbar = Scrollbar(gallery_shell, orient="vertical", command=self.gallery_canvas.yview)
+        self.gallery_scrollbar.grid(row=0, column=1, sticky="ns", padx=(0, 3), pady=4)
+        self.gallery_canvas.configure(yscrollcommand=self.gallery_scrollbar.set)
+
+        self.cards_scroll = ctk.CTkFrame(self.gallery_canvas, fg_color="transparent", corner_radius=0)
+        self.gallery_window = self.gallery_canvas.create_window((0, 0), window=self.cards_scroll, anchor="nw")
+        self.cards_scroll.bind("<Configure>", self._update_gallery_scrollregion, add="+")
+        self.gallery_canvas.bind("<Configure>", self._fit_gallery_width, add="+")
+        self.gallery_canvas.bind("<MouseWheel>", self._gallery_mousewheel, add="+")
+        self.gallery_canvas.bind("<Button-4>", lambda e: self._gallery_linux_scroll(-1), add="+")
+        self.gallery_canvas.bind("<Button-5>", lambda e: self._gallery_linux_scroll(1), add="+")
+        for col in range(self.card_columns):
             self.cards_scroll.grid_columnconfigure(col, weight=1, uniform="cards")
 
         self.empty_state = ctk.CTkFrame(self.cards_scroll, fg_color=CARD, corner_radius=16, border_color=BORDER, border_width=1)
@@ -342,7 +371,7 @@ class SetSmithApp:
         self.button(self.empty_state, "Choose images", self.add_images_dialog, width=130).pack(pady=(20, 44))
 
         if DND_AVAILABLE:
-            for widget in (self.cards_scroll, self.empty_state):
+            for widget in (self.gallery_canvas, self.cards_scroll, self.empty_state):
                 widget.drop_target_register(DND_FILES)
                 widget.dnd_bind("<<Drop>>", self.on_drop)
 
@@ -419,50 +448,35 @@ class SetSmithApp:
         self.root.bind("<Control-o>", lambda _: self.open_project())
         self.root.bind("<Control-n>", lambda _: self.new_project())
         self.root.bind("<Delete>", lambda _: self.remove_selected())
-        self.root.bind_all("<MouseWheel>", self.on_mousewheel, add="+")
-        self.root.bind_all("<Button-4>", lambda e: self.on_linux_mousewheel(e, -1), add="+")
-        self.root.bind_all("<Button-5>", lambda e: self.on_linux_mousewheel(e, 1), add="+")
 
-    def _is_descendant(self, widget, ancestor):
-        while widget is not None:
-            if widget == ancestor:
-                return True
-            widget = getattr(widget, "master", None)
-        return False
+    def _update_gallery_scrollregion(self, _event=None):
+        self.root.update_idletasks()
+        bbox = self.gallery_canvas.bbox(self.gallery_window)
+        if bbox:
+            self.gallery_canvas.configure(scrollregion=bbox)
 
-    def _scroll_frame_under_pointer(self, event, units):
-        try:
-            widget = self.root.winfo_containing(event.x_root, event.y_root)
-        except Exception:
-            return None
-        for frame in (getattr(self, "cards_scroll", None), getattr(self, "inspector_scroll", None)):
-            if frame is not None and self._is_descendant(widget, frame):
-                canvas = getattr(frame, "_parent_canvas", None)
-                if canvas is not None:
-                    canvas.yview_scroll(units, "units")
-                    return "break"
-        return None
+    def _fit_gallery_width(self, event):
+        self.gallery_canvas.itemconfigure(self.gallery_window, width=max(1, event.width))
+        self._update_gallery_scrollregion()
 
-    def on_mousewheel(self, event):
-        if not getattr(event, "delta", 0):
-            return None
-        units = -1 if event.delta > 0 else 1
-        # Scroll a little faster for normal mouse wheels while keeping touchpads smooth.
-        magnitude = max(1, min(4, abs(int(event.delta / 120)) or 1))
-        return self._scroll_frame_under_pointer(event, units * magnitude * 2)
+    def _gallery_mousewheel(self, event):
+        if event.delta:
+            steps = -1 if event.delta > 0 else 1
+            amount = max(1, abs(int(event.delta / 120)) or 1)
+            self.gallery_canvas.yview_scroll(steps * amount * 3, "units")
+        return "break"
 
-    def on_linux_mousewheel(self, event, direction):
-        return self._scroll_frame_under_pointer(event, direction * 2)
+    def _gallery_linux_scroll(self, direction):
+        self.gallery_canvas.yview_scroll(direction * 3, "units")
+        return "break"
 
-    def on_workspace_resize(self, event):
-        width = event.width
-        columns = 4 if width >= 850 else 3 if width >= 650 else 2 if width >= 430 else 1
-        if columns == self.card_columns:
-            return
-        self.card_columns = columns
-        if self._resize_job is not None:
-            self.root.after_cancel(self._resize_job)
-        self._resize_job = self.root.after(80, self.refresh_cards)
+    def _bind_gallery_widget(self, widget):
+        # Bind every card child directly to the dedicated gallery canvas.
+        widget.bind("<MouseWheel>", self._gallery_mousewheel, add="+")
+        widget.bind("<Button-4>", lambda e: self._gallery_linux_scroll(-1), add="+")
+        widget.bind("<Button-5>", lambda e: self._gallery_linux_scroll(1), add="+")
+        for child in widget.winfo_children():
+            self._bind_gallery_widget(child)
 
     def on_set_name_changed(self, *_):
         self.mark_dirty()
@@ -541,8 +555,8 @@ class SetSmithApp:
             self.empty_state.grid(row=0, column=0, columnspan=max(1, self.card_columns), padx=8, pady=10, sticky="ew")
         else:
             columns = max(1, self.card_columns)
-            for col in range(4):
-                self.cards_scroll.grid_columnconfigure(col, weight=1 if col < columns else 0, uniform="cards" if col < columns else "")
+            for col in range(self.card_columns):
+                self.cards_scroll.grid_columnconfigure(col, weight=1, uniform="cards")
             for index, item in enumerate(visible):
                 self.create_card(item, index // columns, index % columns)
 
@@ -557,6 +571,7 @@ class SetSmithApp:
         errors = self.validate()
         self.export_button.configure(text=f"Fix {len(errors)} issue{'s' if len(errors) != 1 else ''}" if errors else "Export set")
         self.update_bulk_bar()
+        self.root.after_idle(self._update_gallery_scrollregion)
 
     def create_card(self, item, row, col):
         selected = item.uid in self.selected_uids
@@ -570,11 +585,11 @@ class SetSmithApp:
 
         try:
             image = Image.open(item.source_path).convert("RGBA")
-            thumb = ctk.CTkImage(light_image=image, dark_image=image, size=(150, 126))
+            thumb = ctk.CTkImage(light_image=image, dark_image=image, size=(118, 100))
             self.card_images[item.uid] = thumb
-            image_label = ctk.CTkLabel(card, text="", image=thumb, height=138)
+            image_label = ctk.CTkLabel(card, text="", image=thumb, height=112)
         except Exception:
-            image_label = ctk.CTkLabel(card, text="Image unavailable", text_color=MUTED, height=138)
+            image_label = ctk.CTkLabel(card, text="Image unavailable", text_color=MUTED, height=112)
         image_label.grid(row=0, column=0, padx=10, pady=(10, 2), sticky="ew")
 
         ctk.CTkLabel(card, text=item.name, text_color=TEXT, font=ctk.CTkFont("Segoe UI", 13, "bold"),
@@ -595,6 +610,7 @@ class SetSmithApp:
             widget.bind("<Button-1>", lambda e, uid=item.uid: self.select_card(uid, e))
             widget.bind("<Button-3>", lambda e, uid=item.uid: self.show_card_menu(e, uid))
             widget.bind("<Double-Button-1>", lambda e, uid=item.uid: self.focus_item_name(uid))
+        self._bind_gallery_widget(card)
 
     def show_card_menu(self, event, uid):
         self.context_uid = uid
@@ -721,12 +737,15 @@ class SetSmithApp:
     def update_bulk_bar(self):
         if len(self.selected_uids) > 1:
             self.bulk_text.configure(text=f"{len(self.selected_uids)} selected")
-            self.bulk_bar.grid(row=3, column=0, padx=22, pady=(4, 0), sticky="ew")
-            self.cards_scroll.grid_configure(row=4)
-            self.root.update_idletasks()
+            self.bulk_bar.grid(row=3, column=0, padx=22, pady=(4, 8), sticky="ew")
         else:
             self.bulk_bar.grid_forget()
-            self.cards_scroll.grid_configure(row=2)
+
+        # Important: cards_scroll is embedded in gallery_canvas with
+        # create_window(). It must never be managed with grid/pack/place.
+        # Doing so detaches it from the canvas and leaves the scrollbar
+        # controlling an empty canvas.
+        self.root.after_idle(self._update_gallery_scrollregion)
 
     def apply_bulk_rarity(self):
         for uid in self.selected_uids:
